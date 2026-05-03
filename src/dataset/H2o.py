@@ -161,12 +161,13 @@ class H2oDataset(BaseRetargetDataset):
                     continue
                 
                 # Parse action labels from external files
-                # Convert retarget path to action label path
                 # relative_path format: subject1_ego/h1/0/cam4
                 path_parts = str(relative_path).split('/')
                 if len(path_parts) >= 4:
                     subject, session, sequence, camera = path_parts[0], path_parts[1], path_parts[2], path_parts[3]
                     action_label_path = Path(self.data_dir) / 'annotation' / subject / session / sequence / camera / 'action_label'
+                    if not action_label_path.exists():
+                        action_label_path = Path(self.data_dir) / 'all_img' / subject / session / sequence / camera / 'action_label'
                     action_labels = self._parse_action_labels(action_label_path)
                 else:
                     self.log(f"Warning: Invalid relative path format: {relative_path}")

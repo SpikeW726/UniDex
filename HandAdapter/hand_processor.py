@@ -27,6 +27,10 @@ B2O = np.array([[ 1, 0, 0, 0],
                 [ 0,-1, 0, 0],
                 [ 0, 0, 0, 1]])
 
+# Offscreen mesh albedo (0~1)，高饱和度以便与白/浅色背景区分
+# 备选: 黄 (0.96, 0.88, 0.08) | 粉 (1.0, 0.22, 0.62)
+HAND_MESH_RENDER_COLOR = (0.1, 0.92, 0.38)
+
 DATASET_CONFIG = {
     "H2o": {
         "_target_": "dataset.H2o.H2oDataset",
@@ -103,7 +107,7 @@ class CameraIntrinsics:
 def _load_mesh(filename: str, scale: List[float]) -> o3d.geometry.TriangleMesh:
     """Load and scale a mesh file"""
     mesh = o3d.io.read_triangle_mesh(filename)
-    mesh.compute_vertex_normals()
+    mesh.compute_vertex_normals() # 记录了光线击中每个顶点表面时应当反射的空间方向向量
     mesh.vertices = o3d.utility.Vector3dVector(np.asarray(mesh.vertices) * np.asarray(scale))
     return mesh
 
@@ -217,18 +221,18 @@ class HandProcessor:
         actuated = [j for j in range(p.getNumJoints(robot))
                    if p.getJointInfo(robot, j)[2] in (p.JOINT_REVOLUTE, p.JOINT_PRISMATIC)]
         info = [p.getJointInfo(robot, j) for j in actuated]
-        lowers = [i[8] for i in info]
-        uppers = [i[9] for i in info]
+        lowers = [i[8] for i in info] # 关节位置下限
+        uppers = [i[9] for i in info] # 关节位置上限
         rests = [0.0] * len(actuated)
         
         # Get link names
         link_names = [p.getJointInfo(robot, j)[12].decode() for j in range(p.getNumJoints(robot))]
         
-        # Get tip links
+        # Get tip links 用于计算 IK 的指尖 link
         tips = config["tips"]
         tip_links = [link_names.index(n) for n in tips if n in link_names]
 
-        # Get pose links
+        # Get pose links 这里主要是为了记录手腕的位姿，为VLA训练提供obs，指尖的记录后面没用到了
         tips_and_wrist = config["poses"]
         pose_links = [link_names.index(n) for n in tips_and_wrist if n in link_names]
         
@@ -484,10 +488,10 @@ class HandProcessor:
             pos, orn = (p.getLinkState(hand_data['robot'], link_idx, computeForwardKinematics=True)[4:6]
                        if link_idx >= 0 else p.getBasePositionAndOrientation(hand_data['robot']))
             R_link = R.from_quat(orn).as_matrix()
-            T_link = np.eye(4)
+            T_link = np.eye(4) # link 关节局部坐标系在 PyBullet 坐标系下的位姿
             T_link[:3, :3] = R_link
             T_link[:3, 3] = pos
-            T_mesh = (B2O @ T_link) @ T_local
+            T_mesh = (B2O @ T_link) @ T_local # T_local是从urdf读取的本地visual offset，即mesh原点在link局部坐标系下的位姿
             
             # Transform mesh
             mesh = copy.deepcopy(original_mesh)
@@ -513,21 +517,22 @@ class HandProcessor:
         # Process left hand if available
         if left_pose is not None and left_R_hand_world is not None and 'left' in self.hands:
             left_mesh = self.get_hand_mesh(left_pose, left_R_hand_world, 'left', tip_indices)
-            left_mesh.paint_uniform_color([0.0, 0.0, 0.0])
-            
+            left_mesh.paint_uniform_color(list(HAND_MESH_RENDER_COLOR))
+
             # Add mesh to renderer scene
             material = o3d.visualization.rendering.MaterialRecord()
-            material.shader = "defaultUnlit"
+            material.shader = "defaultLit"
+
             self.renderer.scene.add_geometry("left_hand", left_mesh, material)
 
         # Process right hand if available
         if right_pose is not None and right_R_hand_world is not None and 'right' in self.hands:
             right_mesh = self.get_hand_mesh(right_pose, right_R_hand_world, 'right', tip_indices)
-            right_mesh.paint_uniform_color([0.0, 0.0, 0.0])
-            
+            right_mesh.paint_uniform_color(list(HAND_MESH_RENDER_COLOR))
+
             # Add mesh to renderer scene
             material = o3d.visualization.rendering.MaterialRecord()
-            material.shader = "defaultUnlit"
+            material.shader = "defaultLit"
             self.renderer.scene.add_geometry("right_hand", right_mesh, material)
 
         # Set lighting
@@ -586,13 +591,13 @@ class HandProcessor:
         hand_data = self.hands[side]
         
         # Apply scaling if needed
-        j_cam = pose.copy()
+        j_cam = pose.copy() # 相机坐标系下的关节位姿
         if len(j_cam.shape) == 1:
             j_cam = j_cam.reshape(-1, 3)
         if self.mano_scale != 1.0:
             j_cam = (j_cam - j_cam[0]) * self.mano_scale + j_cam[0]
         
-        wrist_w = j_cam[0]
+        wrist_w = j_cam[0] # 手腕位姿
         R_hand_w = R_hand_world
         
         # Transform to PyBullet coordinate system

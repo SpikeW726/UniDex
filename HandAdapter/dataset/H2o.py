@@ -7,10 +7,11 @@ from pathlib import Path
 
 from .base import AbsSequence, AbsDataset
 
+# H2O 原始相机系是 Y 向下、Z 向前（OpenCV 惯例），而这套工程内统一用的是 Y 向上、Z 向后（类 OpenGL）
 transform = np.array([[1, 0, 0], [0, -1, 0], [0, 0, -1]])
 
 class H2oSequence(AbsSequence):
-    def __init__(self, rgb_dir, depth_dir, mask_dir, hand_pos_dir, load_pcd, index=None):
+    def __init__(self, rgb_dir, depth_dir, mask_dir, hand_pos_dir, load_pcd, index=None, intrinsics_path=None):
         """
         Initialize the H2oSequence with the path to the sequence data.
         """
@@ -20,6 +21,7 @@ class H2oSequence(AbsSequence):
         self.hand_pos_dir = hand_pos_dir
         self.load_pcd = load_pcd
         self.index = index
+        self._intrinsics = self._load_intrinsics(intrinsics_path)
 
         self.path = []
         self.tag = []
@@ -42,13 +44,32 @@ class H2oSequence(AbsSequence):
 
     @property
     def intrinsics(self):
-        return {
+        return self._intrinsics
+
+    def _load_intrinsics(self, intrinsics_path):
+        default_intrinsics = {
             "fx": 635.283881879317,
             "fy": 636.251953125,
             "cx": 636.6593017578125,
             "cy": 366.8740353496978,
             "width": 1280,
             "height": 720
+        }
+        if intrinsics_path is None or not Path(intrinsics_path).exists():
+            return default_intrinsics
+
+        values = np.fromfile(intrinsics_path, sep=' ')
+        if len(values) < 6:
+            return default_intrinsics
+
+        # H2O cam_intrinsics.txt: cx fy fx cy width height
+        return {
+            "fx": float(values[2]),
+            "fy": float(values[1]),
+            "cx": float(values[0]),
+            "cy": float(values[3]),
+            "width": int(values[4]),
+            "height": int(values[5])
         }
 
     def __len__(self):
@@ -69,7 +90,7 @@ class H2oSequence(AbsSequence):
         }
         """
 
-        pose = np.fromfile(self.path[index][3], sep=' ')
+        pose = np.fromfile(self.path[index][3], sep=' ') # hand_pose
 
         result = {
             "left_pose": None,
@@ -97,12 +118,12 @@ class H2oSequence(AbsSequence):
             
             result["pcd"] = pcd
 
-        if pose[0] == 1:
+        if pose[0] == 1: # 左手有效
             left_joints = pose[1:64].reshape(21, 3)
             left_joints = (transform @ left_joints.T).T
             result["left_pose"] = left_joints
-            result["left_R_hand_world"] = self.palm_R(left_joints)
-        if pose[64] == 1:
+            result["left_R_hand_world"] = self.palm_R(left_joints) # 从手局部坐标系到相机坐标系的旋转矩阵
+        if pose[64] == 1: # 右手有效
             right_joints = pose[65:128].reshape(21, 3)
             right_joints = (transform @ right_joints.T).T
             result["right_pose"] = right_joints
@@ -111,6 +132,9 @@ class H2oSequence(AbsSequence):
         return result
     
     def palm_R(self, joints):
+        """
+        构建以碗关节为原点的手坐标系，并返回从手局部坐标系到相机坐标系的旋转矩阵
+        """
         wrist = joints[0]
         index_mcp = joints[5]
         pinky_mcp = joints[17]
@@ -147,8 +171,8 @@ class H2oDataset(AbsDataset):
         """Find all valid sequences based on filters"""
         all_sequences = []
         
-        # Look through all subject directories
-        for subject_dir in sorted((self.data_dir / 'pose').glob('subject*_ego')):
+        # H2O 官方 ego 包把 hand_pose/rgb/depth 都放在 all_img 下
+        for subject_dir in sorted((self.data_dir / 'all_img').glob('subject*_ego')):
             subject = subject_dir.name
                 
             # Look through all session types
@@ -163,16 +187,23 @@ class H2oDataset(AbsDataset):
                     for cam_dir in sorted(seq_dir.glob('cam*')):
                         camera = cam_dir.name
                         
-                        # Verify required data exists
-                        rgb_dir = self.data_dir / 'all_img' / subject / session / sequence / camera / 'rgb'
-                        depth_dir = self.data_dir / 'all_img' / subject / session / sequence / camera / 'depth'
-                        mask_dir = self.data_dir / 'all_img' / subject / session / sequence / camera / 'mask'
-
                         if camera == 'cam4':
-                            hand_pos_dir = self.data_dir / 'pose' / subject / session / sequence / camera / 'hand_pose'
+                            rgb_dir = cam_dir / 'rgb'
+                            depth_dir = cam_dir / 'depth'
+                            mask_dir = cam_dir / 'mask'
+                            hand_pos_dir = cam_dir / 'hand_pose'
+                            intrinsics_path = cam_dir / 'cam_intrinsics.txt'
                             if rgb_dir.exists() and depth_dir.exists() and mask_dir.exists() and hand_pos_dir.exists():
                                 index = f"{subject}/{session}/{sequence}/{camera}"
-                                all_sequences.append(H2oSequence(rgb_dir, depth_dir, mask_dir, hand_pos_dir, self.load_pcd, index))
+                                all_sequences.append(H2oSequence(
+                                    rgb_dir,
+                                    depth_dir,
+                                    mask_dir,
+                                    hand_pos_dir,
+                                    self.load_pcd,
+                                    index,
+                                    intrinsics_path
+                                ))
         
         return all_sequences
 

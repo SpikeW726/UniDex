@@ -1,4 +1,5 @@
 import os
+import sys
 import cv2
 import torch
 import numpy as np
@@ -7,6 +8,11 @@ from pathlib import Path
 from tqdm import tqdm
 import glob
 from typing import Optional, Dict
+
+# 把 sam2 仓库目录加入 sys.path，确保 Python 找到内层的 sam2 包（而非把仓库根当 namespace package）
+_sam2_repo = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "sam2")
+if _sam2_repo not in sys.path:
+    sys.path.insert(0, _sam2_repo)
 
 # --- Import WiLoR, SAM2, and Utils ---
 from torchvision.ops import nms
@@ -21,7 +27,7 @@ from sam2.sam2_image_predictor import SAM2ImagePredictor
 # --- Configuration ---
 MODEL_PATHS = {
     'sam2_checkpoint': 'pretrained/sam2/sam2.1_hiera_large.pt',
-    'sam2_config': 'sam2/sam2/configs/sam2.1/sam2.1_hiera_l.yaml',
+    'sam2_config': 'configs/sam2.1/sam2.1_hiera_l.yaml',
     'wilor_checkpoint': 'pretrained/WiLoR/wilor_final.ckpt',
     'wilor_config': 'pretrained/WiLoR/model_config.yaml',
     'yolo_checkpoint': 'pretrained/WiLoR/detector.pt'
